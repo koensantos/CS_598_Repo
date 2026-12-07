@@ -1,157 +1,94 @@
 # Predictive Maintenance for Milling Machines
 
-This project contains two separate predictive models:
+**Stevens CS 598 project** demonstrating two independent predictive-maintenance models:
 
-- **NASA milling tool wear:** estimates flank wear `VB` in millimeters from per-run sensor summaries and machining metadata.
-- **AI4I 2020 machine failure:** estimates the probability of machine failure from operating readings.
+- **NASA milling tool wear:** estimates flank wear `VB` in millimeters from machining metadata and six sensor signals.
+- **AI4I 2020 machine failure:** estimates failure probability from six operating readings.
 
-The datasets answer different questions and are loaded, trained, and evaluated independently.
+The models use separate datasets and are not linked. This is a class-project demo, not a safety system or maintenance authority.
 
-## Requirements and setup
+## Run locally
 
-Use Python 3.10 or newer. From the repository root, create and activate a virtual environment, then install the dependencies:
+The repository includes both saved model artifacts and the datasets required by the app. Python 3.11 or newer is recommended. From the repository root in PowerShell:
 
 ```powershell
-python -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+python -m streamlit run app.py
 ```
 
-Required data files in this checkout are:
+Streamlit prints a local URL (normally `http://localhost:8501`). After dependencies are installed, the final command starts the app without network access or model training. Stop it with `Ctrl+C`.
 
-- NASA: `3. Milling\mill.zip`, containing `mill.mat`. The loader also supports `data\mill.mat`.
-- AI4I: `ai4i2020.csv` in the repository root. The loader also supports `data\ai4i2020.csv`.
+The pinned `scikit-learn==1.7.2` matches the version used to serialize the supplied model artifacts. Keep it pinned unless both models are deliberately retrained and re-saved.
 
-The loaders report an error if a required dataset is missing or has an unexpected schema.
+## App walkthrough
 
-## Running the project
+### Machine failure · AI4I
 
-Run commands from the repository root.
+1. Select an example preset: **Healthy**, **Borderline**, or **Likely failure**.
+2. The six editable inputs are product type, air temperature (K), process temperature (K), rotational speed (rpm), torque (Nm), and tool wear (min).
+3. Select **Predict failure**. The app shows the probability and an **OK** or **Maintain** badge. The Maintain cutoff is `0.266666…`, the tuned cutoff saved with the model; the lower Watch cutoff is also disclosed in the panel.
+4. A Maintain alert recommends scheduling a maintenance inspection.
 
-### Streamlit demo app
+### Tool wear · NASA
 
-Install the requirements and start the interactive app:
+1. Choose a NASA case and run. Case 1, run 1 is preselected and has a measured VB value.
+2. The depth of cut, feed, and material code default to that run's metadata and remain editable.
+3. Select **Run NASA example** to predict from the bundled raw signals, or upload a CSV and choose **Estimate uploaded CSV**.
+4. The upload must contain one raw sample per row and columns named `smcAC`, `smcDC`, `vib_table`, `vib_spindle`, `AE_table`, and `AE_spindle`. The app uses the same seven statistics per signal as model training.
+5. View the estimated value, measured VB when available, status summary, a raw signal chart, and measured-versus-predicted wear progression for the selected case.
+6. Wear boundaries are configurable constants in `src/status.py`: Watch at 0.20 mm and Replace at 0.30 mm. These existing project thresholds are illustrative.
+
+The overall status card uses the worst currently available result. The AI4I and NASA results remain independent; one model does not feed the other.
+
+## Models, data, and existing artifacts
+
+| Model | Saved artifact | Expected inputs | Reported held-out performance |
+|---|---|---|---|
+| NASA Random Forest regressor | `models/nasa_model.joblib` | `DOC`, `feed`, `material`, and 42 signal statistics (six signals × seven statistics) | Case-held-out R² 0.44, MAE 0.13 mm |
+| AI4I class-weighted Random Forest classifier | `models/ai4i_model.joblib` | Product type L/M/H, air/process temperature, rotational speed, torque, and tool wear | F1 0.716, PR-AUC 0.777 |
+
+NASA feature order and signal statistics are defined in `src/nasa/features.py`; `src/nasa/load_data.py` loads the bundled `mill.mat` from `3. Milling/mill.zip`. The AI4I CSV is `ai4i2020.csv`. Both prediction pipelines and their feature schemas are reused as saved; this app does not retrain or alter either model.
+
+The AI4I held-out confusion counts at the Maintain threshold were 48 failures caught, 20 missed, and 18 false alarms. Its cutoff is tuned using training-only out-of-fold predictions and is stored in the model bundle.
+
+## Test saved models
+
+From the activated environment at the repository root:
 
 ```powershell
-pip install -r requirements.txt
-streamlit run app.py
+python -m tests.check_models
 ```
 
-The app has an AI4I machine-failure tab and a NASA tool-wear tab. The NASA tab uses the existing loader's default dataset lookup (`data\mill.mat`, then `3. Milling\mill.zip` in this checkout) and the trained model in `models\nasa_model.joblib`.
+This smoke test runs the AI4I model on deterministic healthy, borderline, and likely-failure inputs and checks the NASA model on bundled case 1, run 1. It does not retrain either model.
 
-### Load data
+## Project layout
 
-```powershell
-python -m src.nasa.load_data
-python -m src.ai4i.load_data
-```
-
-The NASA loader returns a one-row-per-run metadata DataFrame and separate, row-aligned raw signal lists. It reports the number of runs with missing `VB`. The AI4I loader validates and returns the dataset without imputation.
-
-### Exploratory plots
-
-```powershell
-python -m src.eda_nasa
-python -m src.eda_ai4i
-```
-
-Figures are written to `reports\figures\`. NASA plots measured `VB` by run and example sensor signals. AI4I plots class balance, feature distributions, and a numeric-input correlation heatmap.
-
-### NASA feature extraction and training
-
-`src.nasa.features.build_feature_table(metadata, signals)` produces one row per run, including case/run identifiers, `DOC`, `feed`, `material`, `VB`, and seven summary statistics for each of the six sensor signals.
-
-```powershell
-python -m src.nasa.train
-```
-
-The default training data drops runs whose `VB` is missing. To compare interpolated targets in code, pass the feature table to `prepare_training_data(feature_table, vb_strategy="interpolate")`. Interpolation is linear within each case; values at case boundaries are not extrapolated and those rows are dropped.
-
-NASA training compares Ridge and Random Forest using five-fold `GroupKFold` with `case` as the group. No case is shared between a fold's training and test partitions. Per-fold and pooled out-of-fold metrics are saved in `reports\results_nasa.csv`; the pooled out-of-fold predictions are plotted in `reports\figures\nasa_predicted_vs_actual.png`. The selected model is saved to `models\nasa_model.joblib`.
-
-### AI4I training
-
-```powershell
-python -m src.ai4i.train
-```
-
-AI4I training compares class-weighted Logistic Regression and Random Forest. It uses a stratified 80/20 holdout and stratified five-fold CV on the training partition. `UDI`, `Product ID`, and the failure-mode columns `TWF`, `HDF`, `PWF`, `OSF`, and `RNF` are excluded from model inputs to prevent target leakage; `Type` is one-hot encoded.
-
-The `Watch` boundary is tuned to target 90% recall, and the `Maintain` boundary maximizes F1. Both are selected from training-only out-of-fold predictions, not the held-out test set. The result table, including precision, recall, F1, PR-AUC and confusion counts, is saved to `reports\results_ai4i.csv`. Precision-recall and confusion-matrix plots are saved under `reports\figures\`. The selected model and thresholds are saved to `models\ai4i_model.joblib`.
-
-## Prediction API
-
-The public functions are in `src.predict`. Train the corresponding model first so its artifact exists in `models\`.
-
-### NASA wear
-
-`predict_wear(features)` expects `DOC`, `feed`, `material`, and the 42 signal-summary keys returned by `extract_features_from_signals(signals)`.
-
-```python
-import numpy as np
-
-from src.predict import extract_features_from_signals, predict_wear
-
-# Replace these example arrays with one run's six sensor signals.
-samples = np.linspace(0, 2 * np.pi, 9000, endpoint=False)
-signals = {
-    name: np.sin(samples)
-    for name in (
-        "smcAC",
-        "smcDC",
-        "vib_table",
-        "vib_spindle",
-        "AE_table",
-        "AE_spindle",
-    )
-}
-features = extract_features_from_signals(signals)
-features.update({"DOC": 1.5, "feed": 0.5, "material": 1})
-result = predict_wear(features)
-print(result)
-# {"vb_estimate": <float>, "status": "OK" | "Watch" | "Replace"}
-```
-
-Wear status uses `VB >= 0.30 mm` for `Replace`, `0.20 <= VB < 0.30 mm` for `Watch`, and below `0.20 mm` for `OK`.
-
-### AI4I failure
-
-`predict_failure(readings)` expects these keys: `type` (`"L"`, `"M"`, or `"H"`), `air_temp_k`, `process_temp_k`, `rot_speed_rpm`, `torque_nm`, and `tool_wear_min`.
-
-```python
-from src.predict import predict_failure
-
-readings = {
-    "type": "L",
-    "air_temp_k": 298.1,
-    "process_temp_k": 308.6,
-    "rot_speed_rpm": 1551,
-    "torque_nm": 42.8,
-    "tool_wear_min": 0,
-}
-result = predict_failure(readings)
-print(result)
-# {"probability": <float>, "status": "OK" | "Watch" | "Maintain"}
-```
-
-The function returns the model's failure probability and applies the validation-tuned status thresholds stored in the model artifact.
-
-## Current results
-
-Results below were produced from the data files in this checkout. See the CSV result tables for per-fold values.
-
-### NASA milling
-
-The dataset has 167 runs across 16 cases; 21 runs have missing `VB`. With those runs dropped, the selected Random Forest achieved pooled case-held-out out-of-fold **RMSE 0.194 mm, MAE 0.131 mm, and R² 0.444**. Across folds, mean RMSE was **0.184 mm** with standard deviation **0.070 mm**.
-
-The data also contains a serious sensor-value outlier: case 2, run 1 has finite readings as large as approximately `10^34`. It is retained rather than silently removed, but it destabilizes Ridge regression, which had very poor results in one held-out-case fold. The small number of cases and this outlier make the estimates noisy; do not treat them as broad performance guarantees.
-
-### AI4I 2020
-
-On the stratified held-out test partition, the selected Random Forest achieved **precision 0.727, recall 0.706, F1 0.716, and PR-AUC 0.777**. At the tuned `Maintain` threshold, its confusion counts were **TN 1914, FP 18, FN 20, TP 48**. Its thresholds were tuned from training-only out-of-fold predictions: `Watch` at approximately `0.0567`, `Maintain` at approximately `0.2667`.
+- `app.py` — Streamlit interface and demo presets.
+- `src/model_loader.py` — validated, cached loading of saved bundles.
+- `src/predict.py` — model prediction APIs, including batched NASA case predictions.
+- `src/status.py` — configurable wear thresholds and shared status mapping.
+- `src/nasa/features.py` — shared training/inference feature extraction.
+- `models/` — supplied saved model bundles.
+- `3. Milling/mill.zip`, `ai4i2020.csv` — bundled datasets.
+- `tests/check_models.py` — saved-model smoke test.
+- `DEMO_SCRIPT.md` — timed narration and click-by-click demo.
 
 ## Limitations
 
-- **AI4I is synthetic and has no time dimension.** Tool wear is an input feature, not a quantity forecast over time. Its failure probability is not a forecast of when a failure will occur.
-- **The NASA milling dataset is small** (167 runs across 16 cases), and its case-held-out validation results vary substantially. Its sensor outlier further limits conclusions.
-- A model status is an aid for a class project, not a substitute for inspection, maintenance procedures, or safety controls.
+- NASA's dataset is small (167 runs across 16 cases), and its case-held-out performance varies. The regressor underpredicts high wear: measured values around 0.9–1.5 mm may be estimated around 0.4–0.6 mm.
+- AI4I is synthetic and has no time dimension. Tool wear is an input feature, not a forecast of remaining life.
+- Status thresholds are illustrative and require expert validation for a real machine.
+- Predictions are not a substitute for inspection, maintenance procedures, or safety controls.
+
+## Assumptions and verification
+
+- The bundled NASA archive contains one `mill.mat`; the existing loader validates the fields and data layout.
+- An uploaded sensor CSV uses the six exact signal column names listed above, with each row representing a sample; no VB ground truth is expected for an upload.
+- Material code options are taken from the bundled NASA dataset. The user-editable depth/feed values are checked as positive numeric inputs.
+- The AI4I cutoff and NASA wear boundaries were read from the existing saved artifact and code, respectively. Model metrics and limitations are reported from the project's existing evaluation results and model documentation; no new model training or independent expert validation was performed.
+
+## AI tools used
+
+_Placeholder — fill in the AI tools used for this project._

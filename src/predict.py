@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
-from pathlib import Path
 from typing import Literal, TypedDict
 
-import joblib
 import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
+from src.model_loader import load_model_bundle
 from src.nasa.features import extract_signal_features
 from src.nasa.load_data import SIGNAL_FIELDS
-
-# Wear action boundaries in millimeters: Replace at/above 0.30; Watch from 0.20.
-WEAR_REPLACE_THRESHOLD_MM = 0.30
-WEAR_WATCH_THRESHOLD_MM = 0.20
+from src.status import (
+    WEAR_REPLACE_THRESHOLD_MM,
+    WEAR_WATCH_THRESHOLD_MM,
+    failure_status,
+    wear_status,
+)
 
 # AI4I's probability cutoffs are tuned on training-fold out-of-fold validation
 # predictions: Watch aims for >=90% recall; Maintain maximizes F1. The fitted
@@ -55,23 +55,12 @@ class FailurePrediction(TypedDict):
     status: Literal["OK", "Watch", "Maintain"]
 
 
-def _model_path(name: str) -> Path:
-    """Resolve a saved model relative to the repository, not the caller's CWD."""
-    return Path(__file__).resolve().parents[1] / "models" / name
-
-
-@lru_cache(maxsize=2)
-def _load_bundle(name: str) -> dict[str, object]:
-    """Load a model bundle on first use and report missing artifacts explicitly."""
-    path = _model_path(name)
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"Model artifact not found at {path}. Run the corresponding training script first."
-        )
-    bundle = joblib.load(path)
-    if not isinstance(bundle, dict) or not isinstance(bundle.get("pipeline"), Pipeline):
-        raise ValueError(f"Invalid model bundle at {path}.")
-    return bundle
+def load_models() -> tuple[dict[str, object], dict[str, object]]:
+    """Preload both saved bundles; repeated calls reuse the model-loader cache."""
+    return (
+        load_model_bundle("ai4i_model.joblib"),
+        load_model_bundle("nasa_model.joblib"),
+    )
 
 
 def _get_pipeline(bundle: dict[str, object]) -> Pipeline:
@@ -97,7 +86,7 @@ def predict_wear(features: dict[str, object]) -> WearPrediction:
     ``features`` must contain DOC, feed, material, and the 42 values returned by
     ``extract_features_from_signals``.
     """
-    bundle = _load_bundle("nasa_model.joblib")
+    bundle = load_model_bundle("nasa_model.joblib")
     columns = bundle.get("feature_columns")
     if not isinstance(columns, list) or not all(isinstance(item, str) for item in columns):
         raise ValueError("NASA model bundle has an invalid feature schema.")
@@ -128,13 +117,29 @@ def predict_wear(features: dict[str, object]) -> WearPrediction:
     prediction = float(pipeline.predict(pd.DataFrame([row]))[0])
     if not np.isfinite(prediction):
         raise ValueError("NASA model produced a non-finite VB estimate.")
-    if prediction >= WEAR_REPLACE_THRESHOLD_MM:
-        status: Literal["OK", "Watch", "Replace"] = "Replace"
-    elif prediction >= WEAR_WATCH_THRESHOLD_MM:
-        status = "Watch"
-    else:
-        status = "OK"
+    status: Literal["OK", "Watch", "Replace"] = wear_status(prediction)
     return {"vb_estimate": prediction, "status": status}
+
+
+def predict_wear_batch(features: pd.DataFrame) -> np.ndarray:
+    """Predict flank wear for feature-table rows using the saved model pipeline."""
+    bundle = load_model_bundle("nasa_model.joblib")
+    columns = bundle.get("feature_columns")
+    if not isinstance(columns, list) or not all(isinstance(item, str) for item in columns):
+        raise ValueError("NASA model bundle has an invalid feature schema.")
+    missing = set(columns) - set(features.columns)
+    if missing:
+        raise ValueError(f"Missing NASA model features: {sorted(missing)}")
+    try:
+        model_features = features.loc[:, columns].apply(pd.to_numeric, errors="raise")
+    except (TypeError, ValueError) as error:
+        raise ValueError("NASA model features must all be numeric.") from error
+    if not np.isfinite(model_features.to_numpy(dtype=float)).all():
+        raise ValueError("NASA model features contain non-finite values.")
+    predictions = np.asarray(_get_pipeline(bundle).predict(model_features), dtype=float)
+    if not np.isfinite(predictions).all():
+        raise ValueError("NASA model produced a non-finite VB estimate.")
+    return predictions
 
 
 def predict_failure(readings: dict[str, object]) -> FailurePrediction:
@@ -163,7 +168,7 @@ def predict_failure(readings: dict[str, object]) -> FailurePrediction:
             raise ValueError(f"AI4I reading {name!r} must be finite.")
         row[name] = numeric_value
 
-    bundle = _load_bundle("ai4i_model.joblib")
+    bundle = load_model_bundle("ai4i_model.joblib")
     if tuple(bundle.get("feature_columns", ())) != AI4I_MODEL_COLUMNS:
         raise ValueError("AI4I model bundle has an unexpected feature schema.")
     try:
@@ -184,10 +189,7 @@ def predict_failure(readings: dict[str, object]) -> FailurePrediction:
     )
     if not np.isfinite(probability):
         raise ValueError("AI4I model produced a non-finite failure probability.")
-    if probability >= maintain_threshold:
-        status: Literal["OK", "Watch", "Maintain"] = "Maintain"
-    elif probability >= watch_threshold:
-        status = "Watch"
-    else:
-        status = "OK"
+    status: Literal["OK", "Watch", "Maintain"] = failure_status(
+        probability, watch_threshold, maintain_threshold
+    )
     return {"probability": probability, "status": status}
