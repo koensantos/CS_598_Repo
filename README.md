@@ -28,6 +28,17 @@ The loaders report an error if a required dataset is missing or has an unexpecte
 
 Run commands from the repository root.
 
+### Streamlit demo app
+
+Install the requirements and start the interactive app:
+
+```powershell
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+The app has an AI4I machine-failure tab and a NASA tool-wear tab. The NASA tab uses the existing loader's default dataset lookup (`data\mill.mat`, then `3. Milling\mill.zip` in this checkout) and the trained model in `models\nasa_model.joblib`.
+
 ### Load data
 
 ```powershell
