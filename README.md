@@ -100,4 +100,5 @@ This smoke test runs the AI4I model on deterministic healthy, borderline, and li
 
 ## AI tools used
 
-_Placeholder — fill in the AI tools used for this project._
+Microsoft Copilot for debugging code.
+
