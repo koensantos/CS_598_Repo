@@ -24,6 +24,15 @@ The pinned `scikit-learn==1.7.2` matches the version used to serialize the suppl
 
 ## App walkthrough
 
+### Overall machine status
+
+The summary combines the current model results and retains prior action-required
+findings for the current app session. AI4I **Maintain** and NASA **Replace**
+predictions are added to its history, including their time, source, and result.
+The overall badge stays at the most severe current or retained status. **Watch**
+results are not retained, and this in-memory history clears when the app session
+ends.
+
 ### Machine failure · AI4I
 
 1. Select an example preset: **Healthy**, **Borderline**, or **Likely failure**.

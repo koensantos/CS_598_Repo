@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 from io import BytesIO
 from math import isclose
@@ -142,6 +143,7 @@ def failure_status(probability: float) -> str:
 def overall_status(
     failure_result: dict[str, Any] | None,
     wear_result: dict[str, Any] | None,
+    maintenance_history: list[dict[str, str]] | None = None,
 ) -> str:
     """Select the more severe status across the two independent predictions."""
     statuses = []
@@ -149,8 +151,23 @@ def overall_status(
         statuses.append(failure_status(float(failure_result["probability"])))
     if wear_result is not None:
         statuses.append(str(wear_result["status"]))
+    if maintenance_history:
+        statuses.extend(finding["status"] for finding in maintenance_history)
     rank = {"OK": 0, "Watch": 1, "Maintain": 2, "Replace": 3}
     return max(statuses, key=rank.__getitem__) if statuses else "Awaiting predictions"
+
+
+def record_maintenance_finding(source: str, status: str, summary: str) -> None:
+    """Keep action-required predictions visible for this app session."""
+    history = st.session_state.setdefault("maintenance_history", [])
+    history.append(
+        {
+            "timestamp": datetime.now().astimezone().strftime("%H:%M:%S"),
+            "source": source,
+            "status": status,
+            "summary": summary,
+        }
+    )
 
 
 def fill_failure_example() -> None:
@@ -176,7 +193,8 @@ with st.container(border=True):
     st.subheader("Overall machine status")
     failure_result = st.session_state.get("failure_result")
     wear_result = st.session_state.get("wear_result")
-    combined_status = overall_status(failure_result, wear_result)
+    maintenance_history = st.session_state.get("maintenance_history", [])
+    combined_status = overall_status(failure_result, wear_result, maintenance_history)
     status_col, detail_col = st.columns((1, 4))
     with status_col:
         show_status_badge(combined_status)
@@ -190,7 +208,18 @@ with st.container(border=True):
             if wear_result is not None:
                 case_run = st.session_state.get("wear_result_location", "selected run")
                 parts.append(f"NASA: {wear_result['status']} ({case_run})")
-            st.write(" · ".join(parts))
+            if parts:
+                st.write(" · ".join(parts))
+            else:
+                st.write("Retained from a previous maintenance finding.")
+    if maintenance_history:
+        st.markdown("**Maintenance findings retained this session**")
+        for finding in reversed(maintenance_history):
+            st.write(
+                f"{finding['timestamp']} · {finding['source']} · {finding['status']} — "
+                f"{finding['summary']}"
+            )
+        st.caption("Only AI4I Maintain and NASA Replace findings are retained.")
     st.info(
         "These models use separate datasets and are not linked: AI4I estimates machine-failure "
         "risk from operating readings; NASA estimates milling-tool wear from sensor signals."
@@ -279,7 +308,15 @@ with ai4i_tab:
             st.error("Process temperature must be higher than air temperature.")
         else:
             try:
-                st.session_state["failure_result"] = predict_failure(readings)
+                prediction = predict_failure(readings)
+                st.session_state["failure_result"] = prediction
+                if prediction["status"] == "Maintain":
+                    record_maintenance_finding(
+                        "AI4I",
+                        "Maintain",
+                        f"Failure probability {float(prediction['probability']):.1%}",
+                    )
+                st.rerun()
             except (FileNotFoundError, ValueError, OSError, ImportError) as error:
                 st.error(f"Could not calculate failure risk: {error}")
 
@@ -404,7 +441,8 @@ with nasa_tab:
                 features.update(
                     {"DOC": float(doc), "feed": float(feed), "material": float(material)}
                 )
-                st.session_state["wear_result"] = predict_wear(features)
+                prediction = predict_wear(features)
+                st.session_state["wear_result"] = prediction
                 source_name = "uploaded CSV" if sensor_csv is not None else f"Case {case}, Run {run}"
                 st.session_state["wear_result_location"] = source_name
                 st.session_state["wear_result_index"] = selected_index
@@ -414,6 +452,13 @@ with nasa_tab:
                     if sensor_csv is not None
                     else None
                 )
+                if prediction["status"] == "Replace":
+                    record_maintenance_finding(
+                        f"NASA · {source_name}",
+                        "Replace",
+                        f"Estimated flank wear {float(prediction['vb_estimate']):.3f} mm",
+                    )
+                st.rerun()
             except (
                 FileNotFoundError,
                 ValueError,
